@@ -1,0 +1,11 @@
+[
+  {
+    "name": "Nilakash Launcher",
+    "package": "com.example.onelauncher",
+    "description": "Samsung-স্টাইলের সুন্দর লঞ্চার",
+    "version": "1.0",
+    "versionCode": 1,
+    "apk": "https://github.com/smmasnunmorshed11-code/RedStore/raw/main/apks/launcher.apk",
+    "icon": ""
+  }
+]
