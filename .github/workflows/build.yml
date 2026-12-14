@@ -1,0 +1,435 @@
+name: Build Store APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Create project files
+        run: |
+          cat > settings.gradle.kts << 'EOF_0'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "RedStore"
+          include(":app")
+          EOF_0
+          cat > build.gradle.kts << 'EOF_1'
+          plugins {
+              id("com.android.application") version "8.5.0" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF_1
+          cat > gradle.properties << 'EOF_2'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF_2
+          mkdir -p app
+          cat > app/build.gradle.kts << 'EOF_3'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.nilakash.store"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.nilakash.store"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF_3
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml << 'EOF_4'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
+              <application
+                  android:label="RED Store"
+                  android:icon="@android:drawable/sym_def_app_icon"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_4
+          mkdir -p app/src/main/java/com/nilakash/store
+          cat > app/src/main/java/com/nilakash/store/MainActivity.kt << 'EOF_5'
+          package com.nilakash.store
+
+          import android.app.Activity
+          import android.app.DownloadManager
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.content.IntentFilter
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Color
+          import android.graphics.drawable.GradientDrawable
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Environment
+          import android.os.Handler
+          import android.os.Looper
+          import android.text.Editable
+          import android.text.TextWatcher
+          import android.view.Gravity
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.*
+          import org.json.JSONArray
+          import java.io.File
+          import java.net.URL
+
+          data class StoreApp(
+              val name: String,
+              val pkg: String,
+              val desc: String,
+              val version: String,
+              val versionCode: Int,
+              val apk: String,
+              val icon: String
+          )
+
+          class MainActivity : Activity() {
+
+              companion object {
+                  // এখানে আপনার GitHub ইউজারনেম আর রিপোজিটরির নাম বসানো আছে
+                  const val JSON_URL =
+                      "https://raw.githubusercontent.com/smmasnunmorshed11-code/RedStore/main/apps.json"
+              }
+
+              private val green = 0xFFD32F2F.toInt()
+              private val ui = Handler(Looper.getMainLooper())
+              private lateinit var listView: ListView
+              private lateinit var status: TextView
+              private var all = listOf<StoreApp>()
+              private var shown = listOf<StoreApp>()
+              private val iconCache = HashMap<String, Bitmap>()
+              private val pending = HashSet<Long>()
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private val receiver = object : BroadcastReceiver() {
+                  override fun onReceive(c: Context, i: Intent) {
+                      val id = i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+                      if (!pending.remove(id)) return
+                      val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+                      val uri = dm.getUriForDownloadedFile(id)
+                      if (uri == null) {
+                          toast("ডাউনলোড ব্যর্থ হয়েছে")
+                          return
+                      }
+                      val inst = Intent(Intent.ACTION_VIEW)
+                          .setDataAndType(uri, "application/vnd.android.package-archive")
+                          .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                      try { startActivity(inst) } catch (e: Exception) { toast("ইনস্টলার খোলা যায়নি") }
+                  }
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setBackgroundColor(0xFFF3F6F4.toInt())
+                      setPadding(dp(14), dp(14), dp(14), 0)
+                      fitsSystemWindows = true
+                  }
+
+                  // Header
+                  val header = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                  }
+                  header.addView(TextView(this).apply {
+                      text = "RED Store"
+                      textSize = 24f
+                      setTextColor(green)
+                      setTypeface(typeface, android.graphics.Typeface.BOLD)
+                  }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                  header.addView(Button(this).apply {
+                      text = "⟳"
+                      isAllCaps = false
+                      setOnClickListener { load() }
+                  })
+                  root.addView(header)
+
+                  // Search
+                  val search = EditText(this).apply {
+                      hint = "অ্যাপ খুঁজুন"
+                      setSingleLine()
+                      setPadding(dp(18), dp(10), dp(18), dp(10))
+                      background = GradientDrawable().apply {
+                          cornerRadius = dp(24).toFloat()
+                          setColor(Color.WHITE)
+                      }
+                      addTextChangedListener(object : TextWatcher {
+                          override fun afterTextChanged(s: Editable?) {
+                              val q = s.toString().trim().lowercase()
+                              shown = if (q.isEmpty()) all else all.filter {
+                                  it.name.lowercase().contains(q) || it.desc.lowercase().contains(q)
+                              }
+                              (listView.adapter as BaseAdapter).notifyDataSetChanged()
+                          }
+                          override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                          override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                      })
+                  }
+                  root.addView(search, LinearLayout.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                  ).apply { topMargin = dp(10); bottomMargin = dp(6) })
+
+                  status = TextView(this).apply {
+                      setTextColor(Color.GRAY)
+                      gravity = Gravity.CENTER
+                      setPadding(0, dp(8), 0, dp(8))
+                  }
+                  root.addView(status)
+
+                  listView = ListView(this).apply {
+                      divider = null
+                      dividerHeight = 0
+                      selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+                      adapter = StoreAdapter()
+                  }
+                  root.addView(listView, LinearLayout.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+                  ))
+
+                  setContentView(root)
+
+                  val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+                  } else {
+                      registerReceiver(receiver, filter)
+                  }
+
+                  load()
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  if (::listView.isInitialized) (listView.adapter as BaseAdapter).notifyDataSetChanged()
+              }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  try { unregisterReceiver(receiver) } catch (e: Exception) {}
+              }
+
+              private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
+
+              // ---------- Load app list ----------
+              private fun load() {
+                  status.text = "লোড হচ্ছে..."
+                  Thread {
+                      try {
+                          val conn = URL(JSON_URL).openConnection().apply {
+                              connectTimeout = 10000
+                              readTimeout = 10000
+                              setRequestProperty("Cache-Control", "no-cache")
+                          }
+                          val txt = conn.getInputStream().bufferedReader().use { it.readText() }
+                          val arr = JSONArray(txt)
+                          val list = ArrayList<StoreApp>()
+                          for (i in 0 until arr.length()) {
+                              val o = arr.getJSONObject(i)
+                              list.add(
+                                  StoreApp(
+                                      o.optString("name"),
+                                      o.optString("package"),
+                                      o.optString("description"),
+                                      o.optString("version"),
+                                      o.optInt("versionCode", 1),
+                                      o.optString("apk"),
+                                      o.optString("icon")
+                                  )
+                              )
+                          }
+                          ui.post {
+                              all = list
+                              shown = list
+                              status.text = if (list.isEmpty()) "এখনো কোনো অ্যাপ নেই" else ""
+                              (listView.adapter as BaseAdapter).notifyDataSetChanged()
+                          }
+                      } catch (e: Exception) {
+                          ui.post { status.text = "লোড করা যায়নি। ইন্টারনেট চেক করে ⟳ চাপুন।" }
+                      }
+                  }.start()
+              }
+
+              // ---------- Helpers ----------
+              private fun installedCode(pkg: String): Int = try {
+                  val pi = packageManager.getPackageInfo(pkg, 0)
+                  if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode.toInt()
+                  else @Suppress("DEPRECATION") pi.versionCode
+              } catch (e: Exception) { -1 }
+
+              private fun download(a: StoreApp) {
+                  if (a.apk.isBlank()) { toast("APK লিংক নেই"); return }
+                  try {
+                      File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "${a.pkg}.apk").delete()
+                      val req = DownloadManager.Request(Uri.parse(a.apk))
+                          .setTitle(a.name)
+                          .setDescription("ডাউনলোড হচ্ছে")
+                          .setMimeType("application/vnd.android.package-archive")
+                          .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                          .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, "${a.pkg}.apk")
+                      val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+                      pending.add(dm.enqueue(req))
+                      toast("ডাউনলোড শুরু হয়েছে")
+                  } catch (e: Exception) {
+                      toast("ডাউনলোড শুরু করা যায়নি")
+                  }
+              }
+
+              private fun loadIcon(a: StoreApp, iv: ImageView) {
+                  if (a.icon.isBlank()) return
+                  iconCache[a.icon]?.let { iv.setImageBitmap(it); return }
+                  iv.tag = a.icon
+                  Thread {
+                      try {
+                          val bmp = URL(a.icon).openStream().use { BitmapFactory.decodeStream(it) }
+                          if (bmp != null) {
+                              iconCache[a.icon] = bmp
+                              ui.post { if (iv.tag == a.icon) iv.setImageBitmap(bmp) }
+                          }
+                      } catch (e: Exception) {}
+                  }.start()
+              }
+
+              // ---------- List adapter ----------
+              inner class StoreAdapter : BaseAdapter() {
+                  override fun getCount() = shown.size
+                  override fun getItem(p: Int) = shown[p]
+                  override fun getItemId(p: Int) = p.toLong()
+
+                  override fun getView(p: Int, v: View?, parent: ViewGroup): View {
+                      val a = shown[p]
+                      val ctx = this@MainActivity
+
+                      val wrap = FrameLayout(ctx).apply { setPadding(0, dp(6), 0, dp(6)) }
+                      val card = LinearLayout(ctx).apply {
+                          orientation = LinearLayout.HORIZONTAL
+                          gravity = Gravity.CENTER_VERTICAL
+                          setPadding(dp(14), dp(14), dp(14), dp(14))
+                          background = GradientDrawable().apply {
+                              cornerRadius = dp(16).toFloat()
+                              setColor(Color.WHITE)
+                          }
+                      }
+
+                      val icon = ImageView(ctx).apply {
+                          background = GradientDrawable().apply {
+                              cornerRadius = dp(14).toFloat()
+                              setColor(0xFFDDE5E1.toInt())
+                          }
+                          scaleType = ImageView.ScaleType.FIT_CENTER
+                      }
+                      card.addView(icon, LinearLayout.LayoutParams(dp(56), dp(56)))
+                      loadIcon(a, icon)
+
+                      val info = LinearLayout(ctx).apply {
+                          orientation = LinearLayout.VERTICAL
+                          setPadding(dp(12), 0, dp(8), 0)
+                      }
+                      info.addView(TextView(ctx).apply {
+                          text = a.name
+                          textSize = 16f
+                          setTextColor(Color.BLACK)
+                          setTypeface(typeface, android.graphics.Typeface.BOLD)
+                      })
+                      info.addView(TextView(ctx).apply {
+                          text = a.desc
+                          textSize = 12f
+                          setTextColor(Color.DKGRAY)
+                          maxLines = 2
+                      })
+                      info.addView(TextView(ctx).apply {
+                          text = "সংস্করণ ${a.version}"
+                          textSize = 11f
+                          setTextColor(Color.GRAY)
+                      })
+                      card.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+                      val have = installedCode(a.pkg)
+                      val label = when {
+                          have == -1 -> "ইনস্টল"
+                          have < a.versionCode -> "আপডেট"
+                          else -> "খুলুন"
+                      }
+                      val btn = Button(ctx).apply {
+                          text = label
+                          isAllCaps = false
+                          setTextColor(Color.WHITE)
+                          textSize = 13f
+                          minWidth = 0
+                          minimumWidth = 0
+                          background = GradientDrawable().apply {
+                              cornerRadius = dp(20).toFloat()
+                              setColor(green)
+                          }
+                          setOnClickListener {
+                              if (label == "খুলুন") {
+                                  val i = packageManager.getLaunchIntentForPackage(a.pkg)
+                                  if (i != null) startActivity(i) else toast("খোলা যায়নি")
+                              } else {
+                                  download(a)
+                              }
+                          }
+                      }
+                      card.addView(btn, LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)
+                      ))
+
+                      wrap.addView(card, FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                      ))
+                      return wrap
+                  }
+              }
+          }
+          EOF_5
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RED-Store-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
